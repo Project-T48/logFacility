@@ -14,7 +14,7 @@ public class cleanLog extends TimerTask {
 
     @Override
     public void run() {
-        // on encrypt a l'aide des cles http systeme
+        // encrypted with the system's http keys
         // only delete for this version
         logFacility.sendAndDeleteLogs(getIdApp());
 

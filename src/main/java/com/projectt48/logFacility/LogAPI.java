@@ -15,8 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 
 /**
- * API d'exposition publique pour le système de Log de Project-t48.
- * Centralise les interactions pour le reste de l'application (Services, Jakarta EE, Vaadin).
+ * Public API of the Project-t48 log system.
+ * Centralises the interactions for the rest of the application (services, Jakarta EE, Vaadin).
  */
 public final class LogAPI {
 
@@ -31,7 +31,7 @@ private LogAPI(){
 }
 
     private static synchronized void initializeAPI() {
-        // Si déjà initialisé ou en cours d'initialisation, on ne fait rien
+        // Already initialised, or being initialised: nothing to do
         if (isInitialized.get() || !isBootstrapping.compareAndSet(false, true)) {
             return;
         }
@@ -39,29 +39,29 @@ private LogAPI(){
         try {
             System.out.println("[LogAPI] Initialisation de l'infrastructure H2 interne...");
 
-            // try-with-resources obligatoire : une connexion H2 laissée ouverte finit par être
-            // récupérée par le GC, et H2 lève alors « The connection was not closed by the
-            // application and is garbage collected [90018] » sur la connexion suivante
-            // (traces visibles dans system_logs.trace.db).
+            // try-with-resources is mandatory: an H2 connection left open ends up collected by
+            // the GC, and H2 then raises "The connection was not closed by the
+            // application and is garbage collected [90018]" on the next connection
+            // (traces visible in system_logs.trace.db).
             try (java.sql.Connection bootConnection = sqlDParam.getConnection()) {
                 bootConnection.getMetaData();
             }
 
-            // 2. Tout est OK, on ouvre les vannes du logging dynamique
+            // 2. All is well: dynamic logging is let through
             pathUtil.setSystemReady();
             isInitialized.set(true);
 
         } catch (Exception e) {
             System.err.println("[LogAPI] ÉCHEC CRITIQUE du boot H2. Mode dégradé (Fallback) activé : " + e.getMessage());
-            // En cas d'erreur (DB corrompue, etc.), on ne bloque pas l'application !
-            // L'API reste utilisable mais écrira tout dans le dossier par défaut.
+            // On an error (corrupted DB, etc.), the application is not blocked!
+            // The API stays usable but writes everything to the default folder.
         } finally {
             isBootstrapping.set(false);
         }
     }
 
     /**
-     * Vérificateur à appeler au début de chaque méthode publique de l'API
+     * Check to call at the start of every public method of the API
      */
     private static void ensureReady() {
         if (!isInitialized.get() && !isBootstrapping.get()) {
@@ -70,23 +70,23 @@ private LogAPI(){
     }
 
     /**
-     * Récupère l'identifiant de l'application actuellement configuré.
+     * Returns the identifier of the application currently configured.
      */
     public static @Nullable String getIdApp() {
         return currentAppId;
     }
 
     /**
-     * Initialise le contexte de l'application pour le système de logs.
-     * À appeler une seule fois au démarrage du module (ex: dans le Listener Jakarta EE ou le Main).
+     * Initialises the application's context for the log system.
+     * To be called once, when the module starts (e.g. in the Jakarta EE listener or in main).
      * <p>
-     * Cet appel se suffit à lui-même : l'infrastructure H2 est démarrée et, si l'application est
-     * encore inconnue, sa configuration par défaut est enregistrée (rétention de
-     * {@value modelPref#DEFAULT_MAX_FILE_BY_CHANNEL} archives par canal, logs rangés dans
-     * {@code <racine>/<appId>/logFacility}). Une configuration déjà enregistrée n'est jamais écrasée :
-     * {@link #savePreferences(String, modelPref, boolean)} n'est nécessaire que pour la personnaliser.
+     * This call is enough on its own: the H2 infrastructure is started and, if the application is
+     * still unknown, its default configuration is recorded (retention of
+     * {@value modelPref#DEFAULT_MAX_FILE_BY_CHANNEL} archives per channel, logs stored in
+     * {@code <root>/<appId>/logFacility}). A configuration already recorded is never overwritten:
+     * {@link #savePreferences(String, modelPref, boolean)} is only needed to customise it.
      *
-     * @param appId L'identifiant unique du module/application (ex: "dnsUpdater")
+     * @param appId The unique identifier of the module/application (e.g. "dnsUpdater")
      */
     public static void setIdApp(@Nullable String appId) {
         currentAppId = appId;
@@ -98,7 +98,7 @@ private LogAPI(){
     }
 
     // ==========================================
-    // 1. ÉCRITURE DES LOGS (FLUIDE & TYPÉE)
+    // 1. WRITING LOGS (FLUENT & TYPED)
     // ==========================================
 
     public static void info(String channel, String message) {
@@ -117,7 +117,7 @@ private LogAPI(){
     }
 
     /**
-     * Log d'erreur standard
+     * Standard error log
      */
     public static void error(String channel, String message) {
         ensureReady();
@@ -125,7 +125,7 @@ private LogAPI(){
     }
 
     /**
-     * Log d'erreur critique avec capture automatique de la StackTrace de l'exception
+     * Critical error log, with automatic capture of the exception's stack trace
      */
     public static void error(String channel, String message, Throwable throwable) {
         ensureReady();
@@ -134,7 +134,7 @@ private LogAPI(){
             return;
         }
 
-        // Extraction propre de la stacktrace sans bloquer
+        // Clean extraction of the stack trace, without blocking
         StringWriter sw = new StringWriter();
         try (PrintWriter pw = new PrintWriter(sw)) {
             throwable.printStackTrace(pw);
@@ -145,11 +145,11 @@ private LogAPI(){
     }
 
     // ==========================================
-    // 2. LECTURE & FILTRAGE (Pour UI / Dashboards)
+    // 2. READING & FILTERING (for UIs / dashboards)
     // ==========================================
 
     /**
-     * Récupère les logs d'un canal spécifique sous forme de liste d'objets (Record)
+     * Returns the logs of a given channel as a list of objects (records)
      */
     public static List<LogPayload> getLogs(String channel, Level minLevel, String keyword) {
         ensureReady();
@@ -157,7 +157,7 @@ private LogAPI(){
     }
 
     /**
-     * Récupère absolument tout le contenu d'un canal sans filtre
+     * Returns the whole content of a channel, unfiltered
      */
     public static List<LogPayload> getLogsRaw(String channel) {
         ensureReady();
@@ -165,7 +165,7 @@ private LogAPI(){
     }
 
     /**
-     * Déclenche la synchronisation et l'envoi des logs vers le serveur distant
+     * Triggers the synchronisation and sending of the logs to the remote server
      */
     public static boolean triggerRemoteSync() {
         ensureReady();
@@ -174,15 +174,15 @@ private LogAPI(){
     }
 
     // ==========================================
-    // 3. GESTION DES PRÉFÉRENCES (Via H2)
+    // 3. PREFERENCES MANAGEMENT (through H2)
     // ==========================================
 
     /**
-     * Enregistre ou met à jour la configuration d'un module spécifique (ex: "dnsUpdater").
+     * Records or updates the configuration of a given module (e.g. "dnsUpdater").
      *
-     * @param appId     L'identifiant unique du module ou de l'application
-     * @param pref      Le record de préférences à enregistrer
-     * @param overwrite Si true, écrase la configuration existante
+     * @param appId     The unique identifier of the module or application
+     * @param pref      The preferences record to save
+     * @param overwrite If true, overwrites the existing configuration
      */
     public static void savePreferences(String appId, modelPref pref, boolean overwrite) {
         if (pref == null) pref = new modelPref();
@@ -190,10 +190,10 @@ private LogAPI(){
     }
 
     /**
-     * Enregistre ou met à jour la configuration globale par défaut de la suite Project-t48.
+     * Records or updates the global default configuration of the Project-t48 suite.
      *
-     * @param pref      Le record de préférences à enregistrer
-     * @param overwrite Si true, écrase la configuration existante
+     * @param pref      The preferences record to save
+     * @param overwrite If true, overwrites the existing configuration
      */
     public static void saveDefaultPreferences(modelPref pref, boolean overwrite) {
         if (pref == null) pref = new modelPref();
@@ -201,22 +201,22 @@ private LogAPI(){
     }
 
     // ==========================================
-    // 4. RÉTENTION DES FICHIERS PAR CANAL
+    // 4. FILE RETENTION PER CHANNEL
     // ==========================================
 
     /**
-     * Définit le nombre d'archives conservées par canal (channel), fichier actif non compris.
-     * La purge est déclenchée à chaque rotation de fichier : les archives les plus anciennes
-     * du canal au-delà de cette limite sont supprimées.
+     * Sets the number of archives kept per channel, active file not included.
+     * The purge is triggered at each file rotation: the channel's oldest archives
+     * beyond this limit are deleted.
      * <p>
-     * Valeur par défaut : {@value modelPref#DEFAULT_MAX_FILE_BY_CHANNEL}.
-     * La valeur 0 désactive complètement la suppression automatique.
+     * Default value: {@value modelPref#DEFAULT_MAX_FILE_BY_CHANNEL}.
+     * The value 0 disables automatic deletion entirely.
      * <p>
-     * Note : si une URL de centralisation ({@code urlSending}) est configurée, la purge locale
-     * reste inactive quelle que soit cette valeur, afin de ne pas perdre de logs non envoyés.
+     * Note: if a centralisation URL ({@code urlSending}) is configured, the local purge
+     * stays inactive whatever this value, so that no unsent log is lost.
      *
-     * @param appId            L'identifiant du module concerné (null = configuration globale par défaut)
-     * @param maxFileByChannel Nombre d'archives à conserver par canal, 0 pour désactiver
+     * @param appId            The identifier of the module concerned (null = global default configuration)
+     * @param maxFileByChannel Number of archives to keep per channel, 0 to disable
      */
     public static void setMaxFileByChannel(@Nullable String appId, int maxFileByChannel) {
         ensureReady();
@@ -224,8 +224,8 @@ private LogAPI(){
     }
 
     /**
-     * Retourne le nombre d'archives conservées par canal pour l'application courante
-     * ({@value modelPref#DEFAULT_MAX_FILE_BY_CHANNEL} par défaut, 0 si la purge est désactivée).
+     * Returns the number of archives kept per channel for the current application
+     * ({@value modelPref#DEFAULT_MAX_FILE_BY_CHANNEL} by default, 0 if the purge is disabled).
      */
     public static int getMaxFileByChannel() {
         ensureReady();

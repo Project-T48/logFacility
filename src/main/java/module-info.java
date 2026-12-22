@@ -1,5 +1,5 @@
 module logFacility {
-    // 1. Dépendances requises par ton module
+    // 1. Dependencies this module requires
     requires java.logging;
     requires com.google.common;
     requires jakarta.annotation;
@@ -8,18 +8,18 @@ module logFacility {
     requires com.h2database;
     requires org.jspecify;
 
-    // 2. EXPORTS : Uniquement la surface de l'API visible par les autres applications
-    exports com.projectt48.logFacility;       // Contient la classe LogAPI
-    exports com.projectt48.logFacility.model; // Contient tes records (modelPref, LogPayload)
-    exports com.projectt48.logFacility.enums; // Contient tes enums si nécessaires
+    // 2. EXPORTS: only the API surface other applications see
+    exports com.projectt48.logFacility;       // Holds the LogAPI class
+    exports com.projectt48.logFacility.model; // Holds the records (modelPref, LogPayload)
+    exports com.projectt48.logFacility.enums; // Holds the enums, where needed
 
-    // 3. OPENS : Autorise la réflexion uniquement pour les frameworks spécifiques (Sécurité & Encapsulation)
+    // 3. OPENS: allows reflection to specific frameworks only (security and encapsulation)
 
-    // Permet à java.logging de manipuler tes handlers/formatters internes sans les exposer au public
+    // Lets java.logging handle the internal handlers/formatters without exposing them publicly
     opens com.projectt48.logFacility.fonction to
             java.logging,
             jakarta.annotation;
 
-    // Crucial : Permet à GSON de lire/écrire tes Records (JSON) via la réflexion
+    // Crucial: lets GSON read/write the records (JSON) through reflection
     opens com.projectt48.logFacility.model to com.google.gson;
 }

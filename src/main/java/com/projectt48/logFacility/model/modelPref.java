@@ -10,7 +10,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Configuration immuable des préférences de Log pour Project-t48.
+ * Immutable configuration of the log preferences for Project-t48.
  */
 public record modelPref(
         String dirSave,
@@ -24,23 +24,23 @@ public record modelPref(
     public static final String HEADER_SENDING = "logFacility";
 
     /**
-     * Nombre d'archives conservées par canal (channel) lorsqu'aucune valeur n'est configurée.
-     * Le fichier en cours d'écriture n'est jamais compté dans ce quota.
+     * Number of archives kept per channel when no value is configured.
+     * The file being written is never counted in this quota.
      */
     public static final int DEFAULT_MAX_FILE_BY_CHANNEL = 5;
 
     /**
-     * Valeur désactivant la purge automatique : aucune archive n'est supprimée lors de la rotation.
+     * Value disabling the automatic purge: no archive is deleted on rotation.
      */
     public static final int UNLIMITED_FILE_BY_CHANNEL = 0;
 
     public modelPref {
-        // Une valeur négative n'a pas de sens : on la ramène à "désactivé"
+        // A negative value makes no sense: it is brought back to "disabled"
         if (maxFileByChannel < 0) maxFileByChannel = UNLIMITED_FILE_BY_CHANNEL;
     }
 
     /**
-     * Constructeur alternatif avec les valeurs par défaut historiques
+     * Alternative constructor with the historical default values
      */
     public modelPref() {
         this(
@@ -53,37 +53,37 @@ public record modelPref(
     }
 
     /**
-     * Constructeur de compatibilité : applique la rétention par défaut ({@value #DEFAULT_MAX_FILE_BY_CHANNEL} fichiers par canal)
+     * Compatibility constructor: applies the default retention ({@value #DEFAULT_MAX_FILE_BY_CHANNEL} files per channel)
      */
     public modelPref(String dirSave, String dirSend, String urlSending, ScheduledExecutorService service) {
         this(dirSave, dirSend, urlSending, DEFAULT_MAX_FILE_BY_CHANNEL, service);
     }
 
     /**
-     * Retourne une copie de la configuration avec un nouveau dossier de stockage
+     * Returns a copy of the configuration with a new storage folder
      */
     public modelPref withDirSave(String dirSave) {
         return new modelPref(dirSave, dirSend, urlSending, maxFileByChannel, service);
     }
 
     /**
-     * Retourne une copie de la configuration avec une nouvelle rétention par canal
+     * Returns a copy of the configuration with a new per-channel retention
      *
-     * @param maxFileByChannel nombre d'archives conservées par canal, hors fichier actif (0 = purge désactivée)
+     * @param maxFileByChannel number of archives kept per channel, active file excluded (0 = purge disabled)
      */
     public modelPref withMaxFileByChannel(int maxFileByChannel) {
         return new modelPref(dirSave, dirSend, urlSending, maxFileByChannel, service);
     }
 
     /**
-     * Indique si la suppression automatique des anciens fichiers est active
+     * Whether the automatic deletion of old files is active
      */
     public boolean isCleanupEnabled() {
         return maxFileByChannel > UNLIMITED_FILE_BY_CHANNEL;
     }
 
     /**
-     * Lance le thread planifié si l'URL de centralisation est configurée
+     * Starts the scheduled thread if the centralisation URL is configured
      */
     public void initialiseService(long initialDelay, long period, @Nonnull TimeUnit unit) {
         if (urlSending != null && !urlSending.isEmpty()) {
@@ -92,7 +92,7 @@ public record modelPref(
     }
 
     /**
-     * Retourne le User-Agent formaté pour les requêtes HTTP
+     * Returns the User-Agent formatted for HTTP requests
      */
     public String getHeaderSending() {
         return HEADER_SENDING + " " + VERSION;

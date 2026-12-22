@@ -19,14 +19,14 @@ public class fonctionMultipartUtil {
     private final Charset charset;
 
     public fonctionMultipartUtil(Charset utf8) throws IOException, URISyntaxException {
-        // 1. Utilisation d'un UUID pour garantir un boundary unique et standardisé
+        // 1. A UUID, to guarantee a unique and standardised boundary
         this.boundary = "===ProjectT48_" + UUID.randomUUID() + "===";
         this.charset = (utf8 != null) ? utf8 : StandardCharsets.UTF_8;
 
         URL url = new URI(prefPlace.readPrefCommon(getIdApp()).urlSending()).toURL();
         this.httpConn = (HttpURLConnection) url.openConnection();
         this.httpConn.setUseCaches(false);
-        this.httpConn.setDoOutput(true); // Indique une méthode POST
+        this.httpConn.setDoOutput(true); // Marks a POST method
         this.httpConn.setDoInput(true);
         this.httpConn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         this.httpConn.setRequestProperty("User-Agent", prefPlace.readPrefCommon(getIdApp()).getHeaderSending());
@@ -35,7 +35,7 @@ public class fonctionMultipartUtil {
     }
 
     public void addFormField(String name, String value) throws IOException {
-        // 2. Suppression de PrintWriter : écriture directe d'octets encodés de bout en bout
+        // 2. PrintWriter removed: encoded bytes are written directly, end to end
         String sb = "--" + boundary + LINE_FEED +
                 "Content-Disposition: form-data; name=\"" + name + "\"" + LINE_FEED +
                 "Content-Type: text/plain; charset=" + charset.name() + LINE_FEED +
@@ -48,7 +48,7 @@ public class fonctionMultipartUtil {
     public void addFilePart(String fieldName, String fileName, byte[] uploadFile) throws IOException {
         String contentType = URLConnection.guessContentTypeFromName(fileName);
         if (contentType == null) {
-            contentType = "application/octet-stream"; // Sécurité si l'extension est exotique
+            contentType = "application/octet-stream"; // Safeguard for an exotic extension
         }
 
         String header = "--" + boundary + LINE_FEED +
@@ -59,7 +59,7 @@ public class fonctionMultipartUtil {
 
         outputStream.write(header.getBytes(charset));
 
-        // 3. Optimisation drastique : écriture directe du tableau d'octets en une seule opération
+        // 3. Major optimisation: the byte array is written directly, in a single operation
         if (uploadFile != null && uploadFile.length > 0) {
             outputStream.write(uploadFile);
         }
@@ -75,11 +75,11 @@ public class fonctionMultipartUtil {
     public List<String> finish() throws IOException {
         List<String> response = new ArrayList<>();
 
-        // Clôture du protocole multipart
+        // Closes the multipart protocol
         String footer = LINE_FEED + "--" + boundary + "--" + LINE_FEED;
         outputStream.write(footer.getBytes(charset));
         outputStream.flush();
-        outputStream.close(); // Libère le flux sortant immédiatement
+        outputStream.close(); // Releases the output stream immediately
 
         try {
             int status = httpConn.getResponseCode();
@@ -87,7 +87,7 @@ public class fonctionMultipartUtil {
             String url = httpConn.getURL().toString();
 
             if (status == HttpURLConnection.HTTP_OK) {
-                // 4. Try-with-resources pour s'assurer que le reader se ferme quoi qu'il arrive
+                // 4. Try-with-resources, so that the reader closes whatever happens
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(httpConn.getInputStream(), charset))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
@@ -98,7 +98,7 @@ public class fonctionMultipartUtil {
                 throw new IOException(url + " Server returned non-OK status: " + status + " message : " + statusText);
             }
         } finally {
-            // 5. Bloc finally capital : garantit la déconnexion de la socket même en cas de crash
+            // 5. Essential finally block: guarantees the socket is disconnected even on a crash
             httpConn.disconnect();
         }
 

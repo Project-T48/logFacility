@@ -28,15 +28,15 @@ import java.util.stream.Stream;
 
 public class logFacility {
 
-    private static final long MAX_FILE_SIZE = 10 * 1024 * 1024; // Limite fixée à 10 Mo
+    private static final long MAX_FILE_SIZE = 10 * 1024 * 1024; // Limit set to 10 MB
 
-    /** Longueur du préfixe placé devant le nom de canal (ex: {@code aB3xY} + {@code test.log}) */
+    /** Length of the prefix placed before the channel name (e.g. {@code aB3xY} + {@code test.log}) */
     private static final int PREFIX_LENGTH = enumLength.idShort.getValue();
 
     /**
-     * Préfixe de fichier courant, par canal ({@code test.log} -> {@code aB3xY}).
-     * Chaque canal possède son propre cycle de rotation : le débordement d'un canal
-     * n'entraîne plus la création d'un nouveau fichier pour tous les autres.
+     * Current file prefix, per channel ({@code test.log} -> {@code aB3xY}).
+     * Each channel has its own rotation cycle: one channel overflowing
+     * no longer creates a new file for all the others.
      */
     private static final ConcurrentHashMap<String, String> channelPrefix = new ConcurrentHashMap<>();
 
@@ -44,11 +44,11 @@ public class logFacility {
     private static final BlockingQueue<LogEvent> logQueue = new LinkedBlockingQueue<>();
     private static final StackWalker stackWalker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
-    // Verrou unique pour synchroniser la création de préfixe, la rotation et l'accès concurrent
+    // Single lock, synchronising prefix creation, rotation and concurrent access
     private static final Object LOCK = new Object();
 
     /**
-     * Délai laissé au worker pour terminer l'écriture en cours lors de l'arrêt de la JVM
+     * Time left to the worker to finish the write in progress when the JVM stops
      */
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 5_000;
 
@@ -59,8 +59,8 @@ public class logFacility {
         workerThread.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            // Le worker doit être arrêté AVANT de vider la file : deux threads écrivant
-            // simultanément déclencheraient des rotations concurrentes (fichiers dupliqués).
+            // The worker must be stopped BEFORE the queue is drained: two threads writing
+            // at once would trigger concurrent rotations (duplicated files).
             workerThread.interrupt();
             try {
                 workerThread.join(SHUTDOWN_JOIN_TIMEOUT_MS);
@@ -73,7 +73,7 @@ public class logFacility {
                 writeToLogFile(event);
             }
 
-            // Libération des verrous de fichiers (.lck) laissés par les FileHandler
+            // Releases the file locks (.lck) left by the FileHandlers
             synchronized (LOCK) {
                 closeAllHandlers();
                 mapLogger.clear();
@@ -82,11 +82,11 @@ public class logFacility {
     }
 
     /**
-     * Retourne le préfixe courant du canal, résolu au premier usage :
-     * reprise du dernier fichier du canal s'il n'est pas plein, sinon nouveau préfixe.
-     * À appeler sous {@link #LOCK}.
+     * Returns the channel's current prefix, resolved at first use:
+     * the channel's last file is resumed if it is not full, otherwise a new prefix is made.
+     * To be called under {@link #LOCK}.
      *
-     * @param baseName nom de fichier du canal, suffixe {@code .log} inclus
+     * @param baseName the channel's file name, {@code .log} suffix included
      */
     private static String resolvePrefix(@Nullable String idApp, String baseName) {
         String channelKey = channelKey(idApp, baseName);
@@ -98,7 +98,7 @@ public class logFacility {
         File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
 
         if (files != null && files.length > 0) {
-            // Le plus récent d'abord : on reprend l'écriture dans le dernier fichier s'il reste de la place
+            // Most recent first: writing resumes in the last file if there is room left
             Arrays.sort(files, (f1, f2) -> Long.compare(f2.lastModified(), f1.lastModified()));
             File latestFile = files[0];
 
@@ -115,22 +115,22 @@ public class logFacility {
     }
 
     /**
-     * Clé d'un canal : l'identifiant de l'application en fait partie.
+     * A channel's key: the application's identifier is part of it.
      * <p>
-     * Sans lui, deux modules utilisant le même nom de canal (par exemple {@code demarrage})
-     * partageaient le même préfixe et le même logger, et le second écrivait dans le fichier du premier.
+     * Without it, two modules using the same channel name (for instance {@code demarrage})
+     * shared the same prefix and the same logger, and the second wrote to the first one's file.
      */
     private static String channelKey(@Nullable String idApp, String baseName) {
         return (idApp == null ? "" : idApp) + '|' + baseName;
     }
 
     /**
-     * Liste les fichiers appartenant à un canal, et à lui seul.
+     * Lists the files belonging to one channel, and to it alone.
      * <p>
-     * Le test de longueur est indispensable : un simple {@code endsWith(baseName)} ferait
-     * passer les fichiers du canal {@code monTest} pour ceux du canal {@code test}.
+     * The length test is essential: a plain {@code endsWith(baseName)} would take
+     * the files of the channel {@code monTest} for those of the channel {@code test}.
      *
-     * @return les fichiers du canal, ou {@code null} si le dossier n'existe pas
+     * @return the channel's files, or {@code null} if the folder does not exist
      */
     private static File @Nullable [] listChannelFiles(File dir, String baseName) {
         if (!dir.isDirectory()) return null;
@@ -153,9 +153,9 @@ public class logFacility {
     }
 
     private static void writeToLogFile(LogEvent event) {
-        // Test de taille, rotation et écriture forment un tout indivisible : sans ce verrou,
-        // deux threads (worker + hook d'arrêt) peuvent constater le même dépassement et
-        // déclencher chacun une rotation, créant deux fichiers pour un seul dépassement.
+        // Size test, rotation and write form one indivisible whole: without this lock,
+        // two threads (worker + shutdown hook) may see the same overflow and
+        // each trigger a rotation, creating two files for a single overflow.
         synchronized (LOCK) {
             try {
                 String baseName = event.nameFile();
@@ -187,12 +187,12 @@ public class logFacility {
     }
 
     /**
-     * Clôt le fichier courant d'un canal, lui attribue un nouveau préfixe et purge ses archives.
-     * Les autres canaux poursuivent leur écriture sans être impactés.
+     * Closes a channel's current file, gives the channel a new prefix and purges its archives.
+     * The other channels keep writing, unaffected.
      *
-     * @param idApp    application concernée (pour retrouver le dossier et les préférences)
-     * @param baseName nom de fichier du canal ({@code xxx.log})
-     * @return le nouveau préfixe du canal
+     * @param idApp    application concerned (to find the folder and the preferences)
+     * @param baseName the channel's file name ({@code xxx.log})
+     * @return the channel's new prefix
      */
     private static String rotateChannel(@Nullable String idApp, String baseName) {
         synchronized (LOCK) {
@@ -206,15 +206,15 @@ public class logFacility {
             String newPrefix = fonctionIdUtil.generate(enumLength.idShort);
             channelPrefix.put(channelKey, newPrefix);
 
-            // Le handler est fermé : l'archive n'est plus verrouillée, on peut purger
+            // The handler is closed: the archive is no longer locked, the purge can run
             cleanOldChannelFiles(idApp, baseName);
             return newPrefix;
         }
     }
 
     /**
-     * Ferme tous les handlers ouverts, tous canaux confondus
-     * (libère les fichiers et leurs verrous {@code .lck}). À appeler sous {@link #LOCK}.
+     * Closes every open handler, all channels together
+     * (releases the files and their {@code .lck} locks). To be called under {@link #LOCK}.
      */
     private static void closeAllHandlers() {
         for (Logger logger : mapLogger.values()) {
@@ -223,7 +223,7 @@ public class logFacility {
     }
 
     /**
-     * Ferme les handlers d'un logger, en tolérant l'échec de fermeture d'un fichier
+     * Closes a logger's handlers, tolerating a file that fails to close
      */
     private static void closeHandlers(@Nullable Logger logger) {
         if (logger == null) return;
@@ -237,23 +237,23 @@ public class logFacility {
     }
 
     /**
-     * Supprime les archives les plus anciennes d'un canal pour n'en conserver que les N dernières,
-     * N étant défini par la préférence {@code maxFileByChannel} (0 = suppression désactivée).
+     * Deletes a channel's oldest archives so as to keep only the last N,
+     * N being set by the {@code maxFileByChannel} preference (0 = deletion disabled).
      * <p>
-     * La purge est déclenchée juste après la génération du nouveau préfixe : seules les archives
-     * (fichiers déjà fermés) entrent dans le quota, le fichier qui va être créé pour la suite
-     * de l'écriture n'est pas décompté. Un canal contient donc au plus N archives + 1 fichier actif.
+     * The purge is triggered right after the new prefix is generated: only the archives
+     * (files already closed) count towards the quota, not the file about to be created for the
+     * writes that follow. A channel therefore holds at most N archives + 1 active file.
      * <p>
-     * La purge est systématiquement neutralisée lorsqu'une URL de centralisation est configurée :
-     * dans ce mode, les fichiers appartiennent au cycle envoi/suppression de
-     * {@link #sendAndDeleteLogs(String)} et les supprimer localement entraînerait une perte de logs.
+     * The purge is always neutralised when a centralisation URL is configured:
+     * in that mode, the files belong to the send/delete cycle of
+     * {@link #sendAndDeleteLogs(String)}, and deleting them locally would lose logs.
      *
-     * @param baseName nom de fichier du canal, suffixe commun à toutes ses rotations (ex: {@code test.log})
+     * @param baseName the channel's file name, a suffix common to all its rotations (e.g. {@code test.log})
      */
     private static void cleanOldChannelFiles(@Nullable String idApp, String baseName) {
         try {
             int maxFiles = prefPlace.readMaxFileByChannel(idApp);
-            if (maxFiles <= 0) return; // 0 = purge désactivée
+            if (maxFiles <= 0) return; // 0 = purge disabled
 
             if (prefPlace.isRemoteSendingConfigured(idApp)) {
                 System.out.println("[LogFacility] Purge ignorée (" + baseName + ") : centralisation distante active, "
@@ -264,14 +264,14 @@ public class logFacility {
             File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
             if (files == null || files.length <= maxFiles) return;
 
-            // Tri du plus ancien au plus récent : la suppression commence toujours par le plus ancien
+            // Sorted oldest to newest: deletion always starts with the oldest
             Arrays.sort(files, Comparator.comparingLong(File::lastModified));
 
             int obsoleteCount = files.length - maxFiles;
             for (int i = 0; i < obsoleteCount; i++) {
                 File obsolete = files[i];
                 if (obsolete.delete()) {
-                    // Verrou résiduel éventuel laissé par un FileHandler (fichier.log.lck)
+                    // Possible leftover lock from a FileHandler (file.log.lck)
                     File lock = new File(obsolete.getPath() + ".lck");
                     if (lock.exists()) lock.delete();
                     System.out.println("[LogFacility] Purge du canal (" + baseName + ") : suppression de " + obsolete.getName());
@@ -298,11 +298,11 @@ public class logFacility {
     }
 
     /**
-     * @param key nom de fichier complet du canal, préfixe compris (ex: {@code aB3xYtest.log})
+     * @param key the channel's full file name, prefix included (e.g. {@code aB3xYtest.log})
      */
     /**
-     * @param key chemin absolu du fichier de log : il identifie le logger de façon unique,
-     *            y compris lorsque deux applications utilisent le même nom de canal
+     * @param key absolute path of the log file: it identifies the logger uniquely,
+     *            including when two applications use the same channel name
      */
     private static Logger getLogger(String key) throws IOException {
         Logger logger = mapLogger.get(key);
@@ -339,8 +339,8 @@ public class logFacility {
         final String appPrefixKey = (idApp == null ? "" : idApp) + '|';
 
         synchronized (LOCK) {
-            // Seuls les canaux de cette application basculent sur un nouveau fichier :
-            // les précédents partent au serveur. Pas de purge ici, ils sont supprimés après envoi.
+            // Only this application's channels switch to a new file:
+            // the previous ones go to the server. No purge here, they are deleted once sent.
             for (Map.Entry<String, String> entry : channelPrefix.entrySet()) {
                 if (!entry.getKey().startsWith(appPrefixKey)) continue;
 
@@ -381,7 +381,7 @@ public class logFacility {
     }
 
     /**
-     * Indique si un nom de fichier correspond à l'un des préfixes de canal fournis
+     * Whether a file name matches one of the given channel prefixes
      */
     private static boolean matchesAnyPrefix(String fileName, Set<String> prefixes) {
         for (String prefix : prefixes) {
@@ -391,13 +391,13 @@ public class logFacility {
     }
 
     /**
-     * Lit un canal dans son intégralité : toutes ses archives puis son fichier actif,
-     * dans l'ordre chronologique des rotations.
+     * Reads a channel in full: all its archives, then its active file,
+     * in the chronological order of the rotations.
      * <p>
-     * Les fichiers d'un canal portent un préfixe de rotation ({@code aB3xYtest.log}) : ouvrir
-     * simplement {@code test.log} ne renvoyait jamais rien, ce nom n'existant pas sur le disque.
+     * A channel's files carry a rotation prefix ({@code aB3xYtest.log}): simply opening
+     * {@code test.log} never returned anything, as no such name exists on disk.
      * <p>
-     * Les lignes encore en file d'attente d'écriture ne sont pas visibles ici.
+     * Lines still waiting in the write queue are not visible here.
      */
     public static List<LogPayload> readAndFilterLog(@Nullable String idApp, String nameFile, Level minLevel, String messageKeyword) {
         List<LogPayload> result = new ArrayList<>();
@@ -407,7 +407,7 @@ public class logFacility {
         File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
         if (files == null || files.length == 0) return result;
 
-        // Du plus ancien au plus récent : la lecture suit l'ordre des rotations
+        // Oldest to newest: reading follows the order of the rotations
         Arrays.sort(files, Comparator.comparingLong(File::lastModified));
 
         Gson gson = new Gson();
@@ -418,7 +418,7 @@ public class logFacility {
     }
 
     /**
-     * Ajoute au résultat les lignes d'un fichier qui satisfont les filtres demandés
+     * Adds to the result the lines of a file that satisfy the requested filters
      */
     private static void appendFilteredLines(Path logPath, Gson gson, Level minLevel, String messageKeyword, List<LogPayload> result) {
         try (Stream<String> lines = Files.lines(logPath, StandardCharsets.UTF_8)) {

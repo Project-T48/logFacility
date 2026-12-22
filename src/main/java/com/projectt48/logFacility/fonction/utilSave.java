@@ -19,19 +19,19 @@ import static com.projectt48.logFacility.fonction.pathUtil.getPath;
 
 
 public class utilSave {
-    // Utilisation de la nouvelle API Path pour la gestion des chemins
+    // Uses the newer Path API to handle paths
     private static final ConcurrentHashMap<Path, ReentrantReadWriteLock> fileLocks = new ConcurrentHashMap<>();
-    private static final Gson GSON = new Gson(); // Réutilisation de l'instance Gson (Thread-safe)
+    private static final Gson GSON = new Gson(); // Reuses the Gson instance (thread-safe)
 
     /**
-     * Génère le chemin d'accès au fichier de manière sécurisée et propre.
+     * Builds the path to the file safely and cleanly.
      */
     private static Path getFilePath(@Nonnull String idApp, String name) {
         return Paths.get(getPath(idApp, name + ".json")).toAbsolutePath().normalize();
     }
 
     /**
-     * Récupère ou crée un verrou pour un fichier donné (Opération atomique).
+     * Returns or creates a lock for a given file (atomic operation).
      */
     private static ReentrantReadWriteLock getFileLock(Path path) {
         return fileLocks.computeIfAbsent(path, p -> new ReentrantReadWriteLock(true));
@@ -39,24 +39,24 @@ public class utilSave {
 
     public static void writeObjectFormatJSON(@Nonnull String idApp ,String name, Serializable object) {
         Path filePath = getFilePath(idApp,name);
-        // On crée le chemin du fichier temporaire juste à côté (ex: config.json.tmp)
+        // The temporary file's path is created right next to it (e.g. config.json.tmp)
         Path tempFilePath = filePath.resolveSibling(filePath.getFileName().toString() + ".tmp");
 
         Lock writeLock = getFileLock(filePath).writeLock();
 
         writeLock.lock();
         try {
-            // 1. Création des dossiers parents si nécessaire
+            // 1. Creates the parent folders if needed
             Files.createDirectories(filePath.getParent());
 
-            // 2. Écriture ISOLÉE dans le fichier temporaire (pas de TRUNCATE sur le vrai fichier)
+            // 2. ISOLATED write to the temporary file (no TRUNCATE on the real file)
             try (BufferedWriter writer = Files.newBufferedWriter(tempFilePath,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 GSON.toJson(object, writer);
             }
 
-            // 3. Le Switch Atomique au niveau du Système d'Exploitation
-            // Cette opération remplace le vrai fichier en une fraction de microseconde
+            // 3. The atomic switch, at operating system level
+            // This operation replaces the real file in a fraction of a microsecond
             Files.move(tempFilePath, filePath,
                     StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
@@ -94,13 +94,13 @@ public class utilSave {
 
     public static modelDbCredentials generatePasswordBase(@Nonnull String idApp,String dbName) {
 
-        // 1. Tenter de lire le record JSON existant via ta méthode générique
+        // 1. Try to read the existing JSON record through the generic method
         modelDbCredentials credentials = (modelDbCredentials) utilSave.readObjectFromModel(idApp,
                 dbName,
                 modelDbCredentials.class
         );
 
-        // 2. Si le fichier n'existe pas encore, on le génère
+        // 2. If the file does not exist yet, it is generated
         if (credentials == null) {
             //String filePasswordHex = fonctionIdUtil.generate(enumLength.idLong).toLowerCase().replaceAll("[^a-f0-9]", "a");
             String filePasswordHex = java.util.UUID.randomUUID().toString().replace("-", "").toLowerCase()

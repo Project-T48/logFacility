@@ -9,31 +9,31 @@ import static com.projectt48.logFacility.fonction.prefPlace.readPrefCommon;
 
 public class pathUtil {
 
-    // Le commutateur : false = mode amorçage sécurisé, true = mode dynamique avec DB
+    // The switch: false = safe bootstrap mode, true = dynamic mode with the DB
     private static volatile boolean systemReady = false;
 
     /**
-     * Racine de stockage résolue, par application.
+     * Resolved storage root, per application.
      * <p>
-     * Sans ce cache, chaque ligne de log déclenchait une requête H2 (et l'instanciation d'un
-     * ScheduledExecutorService dans {@link prefPlace#readPrefCommon}) pour reconstruire un chemin
-     * qui ne change quasiment jamais.
+     * Without this cache, every log line triggered an H2 query (and the instantiation of a
+     * ScheduledExecutorService in {@link prefPlace#readPrefCommon}) to rebuild a path
+     * that almost never changes.
      */
     private static final ConcurrentHashMap<String, String> rootCache = new ConcurrentHashMap<>();
 
     /**
-     * Cette méthode sera appelée par ton application une fois que tout le boot (H2, mots de passe) est OK.
+     * Called by the application once the whole boot (H2, passwords) is done.
      */
     public static void setSystemReady() {
         systemReady = true;
-        // Les chemins mémorisés pendant l'amorçage pointaient sur le dossier par défaut
+        // The paths memorised during bootstrap pointed to the default folder
         invalidateCache();
-        // On peut même imaginer un petit log ici pour confirmer la bascule
+        // A short log could even be added here to confirm the switch
         System.out.println("[logFacility] Bascule en mode opérationnel : Logging externe activé.");
     }
 
     /**
-     * Oublie les chemins mémorisés. À appeler dès qu'une préférence {@code dirSave} est modifiée.
+     * Forgets the memorised paths. To be called whenever a {@code dirSave} preference changes.
      */
     public static void invalidateCache() {
         rootCache.clear();
@@ -55,15 +55,15 @@ public class pathUtil {
     public static String getPath(@Nullable String idApp, @Nullable String nameFile) {
         if (nameFile == null) nameFile = "";
 
-        // 1. PHASE D'AMORÇAGE : Tant que le système n'est pas prêt,
-        // ou si c'est un log système, on renvoie IMMÉDIATEMENT le dossier par défaut.
-        // Rien n'est mémorisé ici : la racine changera une fois la bascule effectuée.
+        // 1. BOOTSTRAP PHASE: as long as the system is not ready,
+        // or for a system log, the default folder is returned IMMEDIATELY.
+        // Nothing is memorised here: the root will change once the switch is made.
         if (!systemReady || idApp == null || idApp.isEmpty() || "system_logs".equals(idApp)) {
             return resolve(getAppRoot(""), nameFile);
         }
 
-        // 2. PHASE OPÉRATIONNELLE : Le système est prêt, on peut interroger H2 sereinement.
-        // La racine n'est lue en base qu'une fois par application, puis servie depuis le cache.
+        // 2. OPERATIONAL PHASE: the system is ready, H2 can be queried safely.
+        // The root is read from the database once per application, then served from the cache.
         String root = rootCache.get(idApp);
 
         if (root == null) {

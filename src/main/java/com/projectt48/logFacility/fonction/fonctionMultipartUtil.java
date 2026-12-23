@@ -13,6 +13,10 @@ import static com.projectt48.logFacility.LogAPI.getIdApp;
 public class fonctionMultipartUtil {
 
     private static final String LINE_FEED = "\r\n";
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+    /** Longest silence accepted from the server: without it, a send could block forever */
+    private static final int READ_TIMEOUT_MS = 30_000;
+
     private final String boundary;
     private final HttpURLConnection httpConn;
     private final OutputStream outputStream;
@@ -25,6 +29,8 @@ public class fonctionMultipartUtil {
 
         URL url = new URI(prefPlace.readPrefCommon(getIdApp()).urlSending()).toURL();
         this.httpConn = (HttpURLConnection) url.openConnection();
+        this.httpConn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        this.httpConn.setReadTimeout(READ_TIMEOUT_MS);
         this.httpConn.setUseCaches(false);
         this.httpConn.setDoOutput(true); // Marks a POST method
         this.httpConn.setDoInput(true);

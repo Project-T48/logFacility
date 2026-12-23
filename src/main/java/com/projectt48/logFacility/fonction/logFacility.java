@@ -8,22 +8,25 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.logging.*;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public class logFacility {
@@ -46,6 +49,12 @@ public class logFacility {
 
     // Single lock, synchronising prefix creation, rotation and concurrent access
     private static final Object LOCK = new Object();
+
+    /**
+     * One send at a time. Distinct from {@link #LOCK}, so that a slow server never blocks the writes;
+     * always taken before it.
+     */
+    private static final Object SEND_LOCK = new Object();
 
     /**
      * Time left to the worker to finish the write in progress when the JVM stops
@@ -83,7 +92,8 @@ public class logFacility {
 
     /**
      * Returns the channel's current prefix, resolved at first use:
-     * the channel's last file is resumed if it is not full, otherwise a new prefix is made.
+     * the channel's most recent file that has room left and that no other program holds is resumed,
+     * otherwise a new prefix is made. Two programs sharing a channel thus each write to their own file.
      * To be called under {@link #LOCK}.
      *
      * @param baseName the channel's file name, {@code .log} suffix included
@@ -97,14 +107,17 @@ public class logFacility {
         String prefix = null;
         File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
 
-        if (files != null && files.length > 0) {
-            // Most recent first: writing resumes in the last file if there is room left
-            Arrays.sort(files, (f1, f2) -> Long.compare(f2.lastModified(), f1.lastModified()));
-            File latestFile = files[0];
+        if (files != null) {
+            // Most recent first
+            Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
 
-            if (latestFile.length() < MAX_FILE_SIZE) {
-                String fileName = latestFile.getName();
-                prefix = fileName.substring(0, fileName.length() - baseName.length());
+            for (File file : files) {
+                String fileName = file.getName();
+                // A .log.N is never resumed: its name does not give a prefix
+                if (fileName.endsWith(baseName) && file.length() < MAX_FILE_SIZE && !isInUse(file)) {
+                    prefix = fileName.substring(0, PREFIX_LENGTH);
+                    break;
+                }
             }
         }
 
@@ -127,15 +140,42 @@ public class logFacility {
     /**
      * Lists the files belonging to one channel, and to it alone.
      * <p>
-     * The length test is essential: a plain {@code endsWith(baseName)} would take
+     * The exact prefix length is essential: a plain {@code endsWith(baseName)} would take
      * the files of the channel {@code monTest} for those of the channel {@code test}.
+     * <p>
+     * The {@code .log.N} files are included: {@link FileHandler} silently creates them when the
+     * {@code .log} is already held by another program. Their {@code .lck} are not.
      *
      * @return the channel's files, or {@code null} if the folder does not exist
      */
     private static File @Nullable [] listChannelFiles(File dir, String baseName) {
         if (!dir.isDirectory()) return null;
-        return dir.listFiles((d, name) ->
-                name.length() == PREFIX_LENGTH + baseName.length() && name.endsWith(baseName));
+        Pattern own = Pattern.compile(".{" + PREFIX_LENGTH + "}" + Pattern.quote(baseName) + "(\\.\\d+)?");
+        return dir.listFiles((d, name) -> own.matcher(name).matches());
+    }
+
+    /**
+     * Whether this JVM is writing to this file, or to its {@code .log.N} variant.
+     * To be called under {@link #LOCK}.
+     */
+    private static boolean isOpenHere(File file) {
+        return mapLogger.containsKey(file.getPath().replaceFirst("(\\.log)\\.\\d+$", "$1"));
+    }
+
+    /**
+     * Whether a program, this one included, is writing to this file. To be called under {@link #LOCK}.
+     */
+    private static boolean isInUse(File file) {
+        return isOpenHere(file) || fileClaim.isHeld(file);
+    }
+
+    /**
+     * Whether the file has reached the size limit. The {@code .log.1} counts as well: two programs starting
+     * at the very same moment may still pick the same file, and one of them then writes there.
+     */
+    private static boolean isFull(String logPath) {
+        return new File(logPath).length() >= MAX_FILE_SIZE
+                || new File(logPath + ".1").length() >= MAX_FILE_SIZE;
     }
 
     private static void processLogQueue() {
@@ -163,9 +203,8 @@ public class logFacility {
 
                 String prefix = resolvePrefix(event.idApp(), baseName);
                 String logPath = pathUtil.getPath(event.idApp(), prefix + baseName);
-                File logFile = new File(logPath);
 
-                if (logFile.exists() && logFile.length() >= MAX_FILE_SIZE) {
+                if (isFull(logPath)) {
                     System.out.println("[LogFacility] Limite de taille atteinte (" + (MAX_FILE_SIZE / 1024 / 1024)
                             + "Mo) sur le canal " + baseName + ". Rotation du fichier...");
                     prefix = rotateChannel(event.idApp(), baseName);
@@ -242,7 +281,8 @@ public class logFacility {
      * <p>
      * The purge is triggered right after the new prefix is generated: only the archives
      * (files already closed) count towards the quota, not the file about to be created for the
-     * writes that follow. A channel therefore holds at most N archives + 1 active file.
+     * writes that follow. A channel therefore holds at most N archives + 1 active file per program
+     * writing to it: a file another program holds is neither counted nor deleted.
      * <p>
      * The purge is always neutralised when a centralisation URL is configured:
      * in that mode, the files belong to the send/delete cycle of
@@ -262,7 +302,10 @@ public class logFacility {
             }
 
             File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
-            if (files == null || files.length <= maxFiles) return;
+            if (files == null) return;
+
+            files = Arrays.stream(files).filter(file -> !isInUse(file)).toArray(File[]::new);
+            if (files.length <= maxFiles) return;
 
             // Sorted oldest to newest: deletion always starts with the oldest
             Arrays.sort(files, Comparator.comparingLong(File::lastModified));
@@ -270,14 +313,16 @@ public class logFacility {
             int obsoleteCount = files.length - maxFiles;
             for (int i = 0; i < obsoleteCount; i++) {
                 File obsolete = files[i];
-                if (obsolete.delete()) {
-                    // Possible leftover lock from a FileHandler (file.log.lck)
-                    File lock = new File(obsolete.getPath() + ".lck");
-                    if (lock.exists()) lock.delete();
-                    System.out.println("[LogFacility] Purge du canal (" + baseName + ") : suppression de " + obsolete.getName());
-                } else {
-                    System.err.println("[LogFacility] Impossible de supprimer le fichier de log " + obsolete.getName()
-                            + " (fichier encore ouvert ?)");
+                // Closing the claim also deletes a possible leftover lock (file.log.lck)
+                try (fileClaim claim = fileClaim.tryClaim(obsolete)) {
+                    if (claim == null) continue; // Taken by another program in the meantime
+
+                    if (obsolete.delete()) {
+                        System.out.println("[LogFacility] Purge du canal (" + baseName + ") : suppression de " + obsolete.getName());
+                    } else if (obsolete.exists()) {
+                        System.err.println("[LogFacility] Impossible de supprimer le fichier de log " + obsolete.getName()
+                                + " (fichier encore ouvert ?)");
+                    }
                 }
             }
         } catch (Exception e) {
@@ -334,65 +379,87 @@ public class logFacility {
         }
     }
 
+    /**
+     * Sends to the server the files of the channels this program writes to, then deletes them.
+     * <p>
+     * A file is deleted only once the server has accepted it: after a failure it stays on disk
+     * and is sent again next time. The files another program is writing to are left alone.
+     */
     public static void sendAndDeleteLogs(@Nullable String idApp) {
-        final Set<String> oldPrefixes = new HashSet<>();
+        // Without a URL nothing can be sent: the logs stay under the local purge
+        if (!prefPlace.isRemoteSendingConfigured(idApp)) return;
+
         final String appPrefixKey = (idApp == null ? "" : idApp) + '|';
 
-        synchronized (LOCK) {
-            // Only this application's channels switch to a new file:
-            // the previous ones go to the server. No purge here, they are deleted once sent.
-            for (Map.Entry<String, String> entry : channelPrefix.entrySet()) {
-                if (!entry.getKey().startsWith(appPrefixKey)) continue;
+        synchronized (SEND_LOCK) {
+            final List<File> toSend = new ArrayList<>();
 
-                String baseName = entry.getKey().substring(appPrefixKey.length());
-                oldPrefixes.add(entry.getValue());
+            synchronized (LOCK) {
+                final File directory = new File(pathUtil.getPath(idApp, ""));
 
-                closeHandlers(mapLogger.remove(pathUtil.getPath(idApp, entry.getValue() + baseName)));
-                entry.setValue(fonctionIdUtil.generate(enumLength.idShort));
-            }
+                // Only this application's channels switch to a new file:
+                // the previous ones go to the server. No purge here, they are deleted once sent.
+                for (Map.Entry<String, String> entry : channelPrefix.entrySet()) {
+                    if (!entry.getKey().startsWith(appPrefixKey)) continue;
 
-            if (oldPrefixes.isEmpty()) return;
-        }
+                    String baseName = entry.getKey().substring(appPrefixKey.length());
 
-        final File directory = new File(pathUtil.getPath(idApp, ""));
-        if (!directory.exists()) return;
+                    closeHandlers(mapLogger.remove(pathUtil.getPath(idApp, entry.getValue() + baseName)));
+                    entry.setValue(fonctionIdUtil.generate(enumLength.idShort));
 
-        final File[] listFiles = directory.listFiles();
-        if (listFiles == null) return;
-
-        String param = "ResourceLog/";
-
-        for (File listFile : listFiles) {
-            if (matchesAnyPrefix(listFile.getName(), oldPrefixes) && listFile.exists() && listFile.length() > 0) {
-                try {
-                    byte[] bytes = Files.readAllBytes(listFile.toPath());
-
-                    if (listFile.delete() && listFile.getName().endsWith(".log")) {
-                        fonctionMultipartUtil multipart = new fonctionMultipartUtil(StandardCharsets.UTF_8);
-                        multipart.addFormField("dir", param);
-                        multipart.addFilePart("file", listFile.getName(), bytes);
-                        multipart.finish();
+                    // The whole channel, not just the file closed above: a previous send may have failed
+                    File[] files = listChannelFiles(directory, baseName);
+                    if (files == null) continue;
+                    for (File file : files) {
+                        if (!isOpenHere(file)) toSend.add(file);
                     }
-                } catch (Exception e) {
-                    System.err.println("[LogFacility] Échec de l'envoi/suppression du log " + listFile.getName() + " : " + e.getMessage());
                 }
             }
+
+            // Oldest first, so that the server receives them in order
+            toSend.sort(Comparator.comparingLong(File::lastModified));
+
+            for (File file : toSend) {
+                if (!sendAndDeleteFile(file)) break;
+            }
         }
     }
 
     /**
-     * Whether a file name matches one of the given channel prefixes
+     * Sends one file, and deletes it if the server has accepted it.
+     *
+     * @return {@code false} if the server is unreachable or silent: trying the next files is then pointless
      */
-    private static boolean matchesAnyPrefix(String fileName, Set<String> prefixes) {
-        for (String prefix : prefixes) {
-            if (fileName.startsWith(prefix)) return true;
+    private static boolean sendAndDeleteFile(File file) {
+        try (fileClaim claim = fileClaim.tryClaim(file)) {
+            if (claim == null) return true; // Another program is writing to it or sending it
+            if (file.length() == 0) return true;
+
+            byte[] bytes = Files.readAllBytes(file.toPath());
+
+            fonctionMultipartUtil multipart = new fonctionMultipartUtil(StandardCharsets.UTF_8);
+            multipart.addFormField("dir", "ResourceLog/");
+            multipart.addFilePart("file", file.getName(), bytes);
+            multipart.finish(); // Throws unless the server answers 200
+
+            if (!file.delete()) {
+                System.err.println("[LogFacility] Log " + file.getName()
+                        + " envoyé, mais impossible à supprimer : il sera renvoyé.");
+            }
+        } catch (ConnectException | SocketTimeoutException | UnknownHostException e) {
+            System.err.println("[LogFacility] Serveur de logs injoignable, fichiers conservés : " + e.getMessage());
+            return false;
+        } catch (Exception e) {
+            System.err.println("[LogFacility] Échec de l'envoi du log " + file.getName()
+                    + ", fichier conservé : " + e.getMessage());
         }
-        return false;
+        return true;
     }
 
     /**
-     * Reads a channel in full: all its archives, then its active file,
-     * in the chronological order of the rotations.
+     * Reads a channel in full, all its files together, in chronological order.
+     * Several programs may write to it at once, each to its own file: the lines are therefore
+     * sorted by date, not merely file by file.
      * <p>
      * A channel's files carry a rotation prefix ({@code aB3xYtest.log}): simply opening
      * {@code test.log} never returned anything, as no such name exists on disk.
@@ -414,7 +481,21 @@ public class logFacility {
         for (File file : files) {
             appendFilteredLines(file.toPath(), gson, minLevel, messageKeyword, result);
         }
+
+        // Stable sort: lines with the same date keep the order they were written in
+        if (files.length > 1) result.sort(Comparator.comparing(logFacility::instantOf));
         return result;
+    }
+
+    /**
+     * A line's date, or the earliest possible one if it is missing or unreadable
+     */
+    private static Instant instantOf(LogPayload payload) {
+        try {
+            return payload.timestamp() == null ? Instant.MIN : Instant.parse(payload.timestamp());
+        } catch (DateTimeException e) {
+            return Instant.MIN;
+        }
     }
 
     /**

@@ -134,14 +134,17 @@ private LogAPI(){
             return;
         }
 
+        logFacility.save(currentAppId, Level.SEVERE, channel, withStackTrace(message, throwable));
+    }
+
+    private static String withStackTrace(String message, Throwable throwable) {
         // Clean extraction of the stack trace, without blocking
         StringWriter sw = new StringWriter();
         try (PrintWriter pw = new PrintWriter(sw)) {
             throwable.printStackTrace(pw);
         }
 
-        String fullMessage = message + " | Exception: " + throwable.getMessage() + "\n" + sw.toString();
-        logFacility.save(currentAppId, Level.SEVERE, channel, fullMessage);
+        return message + " | Exception: " + throwable.getMessage() + "\n" + sw.toString();
     }
 
     // ==========================================
@@ -171,6 +174,63 @@ private LogAPI(){
         ensureReady();
         logFacility.sendAndDeleteLogs(currentAppId);
         return true;
+    }
+
+    // ==========================================
+    // 2 bis. THE SAME, NAMING THE APPLICATION
+    // ==========================================
+    //
+    // setIdApp is one setting for the whole process: the last module to call it receives the logs of all the
+    // others. A module that shares its process names itself here instead, and neither reads nor changes it.
+    // They have their own names because error(channel, message, null) would otherwise become ambiguous.
+
+    /** {@link #info(String, String)} for a named application, whatever the current one is. */
+    public static void infoFor(String appId, String channel, String message) {
+        saveFor(appId, Level.INFO, channel, message);
+    }
+
+    /** {@link #warn(String, String)} for a named application, whatever the current one is. */
+    public static void warnFor(String appId, String channel, String message) {
+        saveFor(appId, Level.WARNING, channel, message);
+    }
+
+    /** {@link #config(String, String)} for a named application, whatever the current one is. */
+    public static void configFor(String appId, String channel, String message) {
+        saveFor(appId, Level.CONFIG, channel, message);
+    }
+
+    /** {@link #error(String, String)} for a named application, whatever the current one is. */
+    public static void errorFor(String appId, String channel, String message) {
+        saveFor(appId, Level.SEVERE, channel, message);
+    }
+
+    /** {@link #error(String, String, Throwable)} for a named application, whatever the current one is. */
+    public static void errorFor(String appId, String channel, String message, @Nullable Throwable throwable) {
+        saveFor(appId, Level.SEVERE, channel, throwable == null ? message : withStackTrace(message, throwable));
+    }
+
+    /** {@link #getLogs(String, Level, String)} for a named application, whatever the current one is. */
+    public static List<LogPayload> getLogsFor(String appId, String channel, @Nullable Level minLevel, @Nullable String keyword) {
+        requireAppId(appId);
+        ensureReady();
+        return logFacility.readAndFilterLog(appId, channel, minLevel, keyword);
+    }
+
+    /** {@link #getLogsRaw(String)} for a named application, whatever the current one is. */
+    public static List<LogPayload> getLogsRawFor(String appId, String channel) {
+        return getLogsFor(appId, channel, null, null);
+    }
+
+    private static void saveFor(String appId, Level level, String channel, String message) {
+        requireAppId(appId);
+        ensureReady();
+        logFacility.save(appId, level, channel, message);
+    }
+
+    private static void requireAppId(String appId) {
+        if (appId == null || appId.isBlank()) {
+            throw new IllegalArgumentException("Missing application identifier: use the form without it to log for the current one.");
+        }
     }
 
     // ==========================================

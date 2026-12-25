@@ -1,7 +1,7 @@
 package com.projectt48.logFacility.fonction;
 
 import com.projectt48.logFacility.LogAPI;
-import com.projectt48.logFacility.projectfiles.ProjectFiles;
+import com.projectt48.logFacility.projectfiles.ObjectText;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -34,7 +34,7 @@ class logFoldersTest {
             while (logFacility.readAndFilterLog("essai", "canal", Level.INFO, "bonjour").isEmpty()) Thread.sleep(50);
         });
         assertTrue(Files.isDirectory(ROOT.resolve("essai")));
-        assertTrue(Files.isRegularFile(ROOT.resolve("system_logs" + ProjectFiles.defaultFormat().extension())));
+        assertTrue(Files.isRegularFile(ROOT.resolve("system_logs" + ObjectText.defaultFormat().extension())));
         assertTrue(Files.isRegularFile(ROOT.resolve("system_logs.mv.db")));
     }
 }

@@ -1,7 +1,7 @@
 package com.projectt48.logFacility.projectfiles;
 
 /** The folders of logFacility, under the root {@link ProjectFiles} resolves. */
-public enum CommonDir implements ProjectFiles.Folder {
+public enum CommonDir implements Folder {
 
     /** The log files, the preferences database and its password: all in the root itself. */
     logs("");

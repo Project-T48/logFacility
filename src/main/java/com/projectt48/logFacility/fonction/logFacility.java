@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.projectt48.logFacility.enums.enumLength;
 import com.projectt48.logFacility.model.LogPayload;
-import com.projectt48.logFacility.projectfiles.ProjectFiles;
+import com.projectt48.logFacility.projectfiles.AccessRights;
 import org.jspecify.annotations.Nullable;
 
 import java.io.File;
@@ -359,7 +359,7 @@ public class logFacility {
             if (logger == null) {
                 Path logPath = Paths.get(key);
 
-                ProjectFiles.createFolder(logPath.getParent());
+                AccessRights.createFolder(logPath.getParent());
 
                 logger = Logger.getAnonymousLogger();
                 logger.setUseParentHandlers(false);

@@ -2,6 +2,7 @@ package com.projectt48.logFacility.fonction;
 
 import com.projectt48.logFacility.projectfiles.CommonDir;
 import com.projectt48.logFacility.projectfiles.ProjectFiles;
+import com.projectt48.logFacility.projectfiles.ProjectRoot;
 import jakarta.annotation.Nullable;
 
 import java.nio.file.Path;
@@ -56,12 +57,12 @@ public class logFolders {
         if (parent.isBlank()) return ProjectFiles.project();
 
         // A root named by LOGFACILITY_DATA_DIR already is logFacility's own: only the application is added.
-        final Path base = ProjectFiles.isRootGiven() ? ProjectFiles.appRoot() : ProjectFiles.commonRoot();
+        final Path base = ProjectRoot.isGiven() ? ProjectRoot.path() : ProjectRoot.common();
         final Path application = base.resolve(parent).normalize();
         if (!application.startsWith(base) || application.equals(base)) {
             throw new IllegalArgumentException("Log folder outside " + base + " refused: " + parentDir);
         }
-        return ProjectFiles.at(ProjectFiles.isRootGiven() ? application : application.resolve(FOLDER));
+        return ProjectFiles.at(ProjectRoot.isGiven() ? application : application.resolve(FOLDER));
     }
 
     public static String getPath(@Nullable String idApp, @Nullable String nameFile) {

@@ -5,9 +5,9 @@ import com.projectt48.logFacility.enums.enumLength;
 import com.projectt48.logFacility.model.modelDbCredentials;
 import com.projectt48.logFacility.projectfiles.CommonDir;
 import com.projectt48.logFacility.projectfiles.ProjectFiles;
+import com.projectt48.logFacility.projectfiles.ProjectFilesException;
 
 import java.io.File;
-import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -45,24 +45,20 @@ public class sqlDParam {
     /**
      * The password of the database, made at the first start.
      *
-     * @throws SQLException if the file is there and cannot be read: another password would not open the database
+     * @throws SQLException if the file is there and cannot be used, or if others may read it: another password would not
+     *                      open the database
      */
     private static synchronized modelDbCredentials credentials() throws SQLException {
         if (known != null) return known;
         try {
             final boolean firstStart = !new File(DB_DIR).exists();
-            final ProjectFiles files = ProjectFiles.at(Path.of(DB_DIR));
-            modelDbCredentials credentials = files.read(CommonDir.logs, idInternal, modelDbCredentials.class);
-            if (credentials == null) {
-                credentials = new modelDbCredentials(
-                        (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", ""),
-                        fonctionIdUtil.generate(enumLength.idLong));
-                files.write(CommonDir.logs, idInternal, credentials);
-            }
+            known = ProjectFiles.at(Path.of(DB_DIR)).secrets().readOrCreate(CommonDir.logs, idInternal,
+                    modelDbCredentials.class, () -> new modelDbCredentials(
+                            (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", ""),
+                            fonctionIdUtil.generate(enumLength.idLong)));
             if (firstStart) LogAPI.info(CHANNEL_LOG, "Création du dossier de la base de données : " + DB_DIR);
-            known = credentials;
-            return credentials;
-        } catch (UncheckedIOException | IllegalStateException e) {
+            return known;
+        } catch (ProjectFilesException e) {
             throw new SQLException("Mot de passe de la base des journaux inutilisable : " + e.getMessage(), e);
         }
     }

@@ -200,11 +200,12 @@ public final class ProjectFiles {
     /**
      * Writes the object in the default format.
      *
-     * <p>globalModel's XML does not keep every character, the non-breaking space for one: an object that would not come
-     * back the same is written in JSON.
+     * <p>XML does not keep every character: an object that would not come back the same is written in globalModel's
+     * JSON.
      *
      * @param name the file, without extension
      * @return the file written
+     * @throws IllegalStateException if it would not come back the same in JSON either; what was there is still there
      */
     public Path write(Folder folder, String name, Object model) {
         final Format format = defaultFormat();
@@ -215,7 +216,12 @@ public final class ProjectFiles {
         } catch (IllegalStateException refused) {
             if (format == Format.JSON) throw refused;
             used = Format.JSON;
-            text = toText(model, used);
+            try {
+                text = toText(model, used);
+            } catch (IllegalStateException both) {
+                both.addSuppressed(refused);
+                throw both;
+            }
         }
         return put(folder, name, used, text);
     }
@@ -502,35 +508,53 @@ public final class ProjectFiles {
     private static final class WithGlobalModel {
 
         static String toText(Object model, Format format) {
-            try {
-                return checked(model, export(model, format), format);
-            } catch (IllegalStateException refused) {
-                if (format != Format.JSON) throw refused;
-                // globalModel cleans what it writes: a non-breaking space becomes a plain one, in every format. It
-                // does not clean what it reads: written by gson, the same object comes back whole.
-                return checked(model, WithGson.toText(model), format);
-            }
-        }
-
-        private static String checked(Object model, String text, Format format) {
+            final String text = export(model, format);
             final Object back;
             try {
                 back = fromText(text, format, model.getClass());
             } catch (IllegalStateException e) {
                 throw new IllegalStateException("it would not read back in " + format + ": " + e.getMessage(), e);
             }
-            if (!same(model, back)) throw new IllegalStateException("one of its values does not survive " + format);
+            final String lost = lost(model, back);
+            if (lost != null) {
+                throw new IllegalStateException(lost + " does not survive " + format + ": globalModel replaces or removes"
+                        + " some characters, the non-breaking space for one");
+            }
             return text;
         }
 
-        private static boolean same(Object model, Object back) {
-            if (model.equals(back)) return true;
+        /** The first place where they differ, or {@code null}. The place only: the value may be a secret. */
+        private static String lost(Object model, Object back) {
+            if (model.equals(back)) return null;
+            final com.google.gson.JsonElement before;
+            final com.google.gson.JsonElement after;
             try {
                 // Not through globalModel, which would clean both sides and see no difference.
-                return WithGson.GSON.toJsonTree(model).equals(WithGson.GSON.toJsonTree(back));
+                before = WithGson.GSON.toJsonTree(model);
+                after = WithGson.GSON.toJsonTree(back);
             } catch (RuntimeException unknownToGson) {
-                return tree(model).equals(tree(back));
+                return tree(model).equals(tree(back)) ? null : model.getClass().getSimpleName();
             }
+            return before.equals(after) ? null : model.getClass().getSimpleName() + place(before, after);
+        }
+
+        private static String place(com.google.gson.JsonElement before, com.google.gson.JsonElement after) {
+            if (before.isJsonObject() && after.isJsonObject()) {
+                for (Map.Entry<String, com.google.gson.JsonElement> field : before.getAsJsonObject().entrySet()) {
+                    final com.google.gson.JsonElement other = after.getAsJsonObject().get(field.getKey());
+                    if (!field.getValue().equals(other)) {
+                        return "." + field.getKey() + (other == null ? "" : place(field.getValue(), other));
+                    }
+                }
+            } else if (before.isJsonArray() && after.isJsonArray()
+                    && before.getAsJsonArray().size() == after.getAsJsonArray().size()) {
+                for (int i = 0; i < before.getAsJsonArray().size(); i++) {
+                    final com.google.gson.JsonElement one = before.getAsJsonArray().get(i);
+                    final com.google.gson.JsonElement other = after.getAsJsonArray().get(i);
+                    if (!one.equals(other)) return "[" + i + "]" + place(one, other);
+                }
+            }
+            return "";
         }
 
         private static String export(Object model, Format format) {

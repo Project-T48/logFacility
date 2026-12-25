@@ -118,11 +118,31 @@ public class ProjectFilesTest {
     }
 
     @Test
-    void whatXmlDoesNotKeepIsNotLost() {
+    void whatXmlDoesNotKeepGoesToJson() {
         final ProjectFiles files = ProjectFiles.at(root);
-        final Sample odd = new Sample("a\u00a0b\u0001c\r\nd", 1, List.of(" "), Map.of());
-        files.write(Dir.data, "odd", odd);
+        final Sample odd = new Sample("a\u0001b\r\nc", 1, List.of(" "), Map.of());
+        final Path file = files.write(Dir.data, "odd", odd);
+        assertEquals("odd.json", file.getFileName().toString());
         assertEquals(odd, files.read(Dir.data, "odd", Sample.class));
+    }
+
+    @Test
+    void whatNoFormatKeepsIsRefusedAndTheFormerFileStays() {
+        assumeTrue(ProjectFiles.hasGlobalModel());
+        final ProjectFiles files = ProjectFiles.at(root);
+        files.write(Dir.data, "sample", SAMPLE);
+        final Sample lossy = new Sample("n", 1, List.of("ok", "secret\u00a0value"), Map.of());
+
+        final IllegalStateException refusal =
+                assertThrows(IllegalStateException.class, () -> files.write(Dir.data, "sample", lossy));
+
+        assertTrue(refusal.getMessage().contains("Sample.tags[1]"), refusal.getMessage());
+        assertFalse(refusal.getMessage().contains("secret"), refusal.getMessage());
+        for (ProjectFiles.Format format : ProjectFiles.Format.values()) {
+            assertThrows(IllegalStateException.class, () -> files.write(Dir.data, "sample", lossy, format), format.name());
+        }
+        assertEquals(SAMPLE, files.read(Dir.data, "sample", Sample.class));
+        assertEquals(List.of("sample.xml"), names(root.resolve("data")));
     }
 
     @Test

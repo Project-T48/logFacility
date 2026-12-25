@@ -1,13 +1,19 @@
 package com.projectt48.logFacility.fonction;
 
 import com.projectt48.logFacility.LogAPI;
+import com.projectt48.logFacility.enums.enumLength;
 import com.projectt48.logFacility.model.modelDbCredentials;
+import com.projectt48.logFacility.projectfiles.CommonDir;
+import com.projectt48.logFacility.projectfiles.ProjectFiles;
 
 import java.io.File;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.UUID;
 
-import static com.projectt48.logFacility.fonction.pathUtil.getPath;
+import static com.projectt48.logFacility.fonction.logFolders.getPath;
 
 public class sqlDParam {
 
@@ -33,15 +39,36 @@ public class sqlDParam {
      */
     private static final org.h2.Driver DRIVER = new org.h2.Driver();
 
-    public static Connection getConnection() throws SQLException {
-        File directory = new File(DB_DIR);
-        if (!directory.exists()) {
-            if (directory.mkdirs()) {
-                LogAPI.info(CHANNEL_LOG, "Création du dossier de la base de données : " + DB_DIR);
-            }
-        }
+    /** Read once: every preference opens a connection. */
+    private static volatile modelDbCredentials known;
 
-        modelDbCredentials credentials = utilSave.generatePasswordBase(idInternal, idInternal);
+    /**
+     * The password of the database, made at the first start.
+     *
+     * @throws SQLException if the file is there and cannot be read: another password would not open the database
+     */
+    private static synchronized modelDbCredentials credentials() throws SQLException {
+        if (known != null) return known;
+        try {
+            final boolean firstStart = !new File(DB_DIR).exists();
+            final ProjectFiles files = ProjectFiles.at(Path.of(DB_DIR));
+            modelDbCredentials credentials = files.read(CommonDir.logs, idInternal, modelDbCredentials.class);
+            if (credentials == null) {
+                credentials = new modelDbCredentials(
+                        (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", ""),
+                        fonctionIdUtil.generate(enumLength.idLong));
+                files.write(CommonDir.logs, idInternal, credentials);
+            }
+            if (firstStart) LogAPI.info(CHANNEL_LOG, "Création du dossier de la base de données : " + DB_DIR);
+            known = credentials;
+            return credentials;
+        } catch (UncheckedIOException | IllegalStateException e) {
+            throw new SQLException("Mot de passe de la base des journaux inutilisable : " + e.getMessage(), e);
+        }
+    }
+
+    public static Connection getConnection() throws SQLException {
+        final modelDbCredentials credentials = credentials();
 
         java.util.Properties props = new java.util.Properties();
         props.setProperty("user", USER);

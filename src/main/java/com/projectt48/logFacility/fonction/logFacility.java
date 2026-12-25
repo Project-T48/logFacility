@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.projectt48.logFacility.enums.enumLength;
 import com.projectt48.logFacility.model.LogPayload;
+import com.projectt48.logFacility.projectfiles.ProjectFiles;
 import org.jspecify.annotations.Nullable;
 
 import java.io.File;
@@ -105,7 +106,7 @@ public class logFacility {
         if (known != null) return known;
 
         String prefix = null;
-        File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
+        File[] files = listChannelFiles(new File(logFolders.getPath(idApp, "")), baseName);
 
         if (files != null) {
             // Most recent first
@@ -202,13 +203,13 @@ public class logFacility {
                 if (!baseName.endsWith(".log")) baseName += ".log";
 
                 String prefix = resolvePrefix(event.idApp(), baseName);
-                String logPath = pathUtil.getPath(event.idApp(), prefix + baseName);
+                String logPath = logFolders.getPath(event.idApp(), prefix + baseName);
 
                 if (isFull(logPath)) {
                     System.out.println("[LogFacility] Limite de taille atteinte (" + (MAX_FILE_SIZE / 1024 / 1024)
                             + "Mo) sur le canal " + baseName + ". Rotation du fichier...");
                     prefix = rotateChannel(event.idApp(), baseName);
-                    logPath = pathUtil.getPath(event.idApp(), prefix + baseName);
+                    logPath = logFolders.getPath(event.idApp(), prefix + baseName);
                 }
 
                 Logger logger = getLogger(logPath);
@@ -239,7 +240,7 @@ public class logFacility {
 
             String oldPrefix = channelPrefix.get(channelKey);
             if (oldPrefix != null) {
-                closeHandlers(mapLogger.remove(pathUtil.getPath(idApp, oldPrefix + baseName)));
+                closeHandlers(mapLogger.remove(logFolders.getPath(idApp, oldPrefix + baseName)));
             }
 
             String newPrefix = fonctionIdUtil.generate(enumLength.idShort);
@@ -301,7 +302,7 @@ public class logFacility {
                 return;
             }
 
-            File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
+            File[] files = listChannelFiles(new File(logFolders.getPath(idApp, "")), baseName);
             if (files == null) return;
 
             files = Arrays.stream(files).filter(file -> !isInUse(file)).toArray(File[]::new);
@@ -358,9 +359,7 @@ public class logFacility {
             if (logger == null) {
                 Path logPath = Paths.get(key);
 
-                if (!Files.exists(logPath.getParent())) {
-                    Files.createDirectories(logPath.getParent());
-                }
+                ProjectFiles.createFolder(logPath.getParent());
 
                 logger = Logger.getAnonymousLogger();
                 logger.setUseParentHandlers(false);
@@ -395,7 +394,7 @@ public class logFacility {
             final List<File> toSend = new ArrayList<>();
 
             synchronized (LOCK) {
-                final File directory = new File(pathUtil.getPath(idApp, ""));
+                final File directory = new File(logFolders.getPath(idApp, ""));
 
                 // Only this application's channels switch to a new file:
                 // the previous ones go to the server. No purge here, they are deleted once sent.
@@ -404,7 +403,7 @@ public class logFacility {
 
                     String baseName = entry.getKey().substring(appPrefixKey.length());
 
-                    closeHandlers(mapLogger.remove(pathUtil.getPath(idApp, entry.getValue() + baseName)));
+                    closeHandlers(mapLogger.remove(logFolders.getPath(idApp, entry.getValue() + baseName)));
                     entry.setValue(fonctionIdUtil.generate(enumLength.idShort));
 
                     // The whole channel, not just the file closed above: a previous send may have failed
@@ -471,7 +470,7 @@ public class logFacility {
 
         String baseName = nameFile.endsWith(".log") ? nameFile : nameFile + ".log";
 
-        File[] files = listChannelFiles(new File(pathUtil.getPath(idApp, "")), baseName);
+        File[] files = listChannelFiles(new File(logFolders.getPath(idApp, "")), baseName);
         if (files == null || files.length == 0) return result;
 
         // Oldest to newest: reading follows the order of the rotations

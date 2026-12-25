@@ -83,7 +83,7 @@ public class prefPlace {
             }
 
             // The storage folder may have changed: the memorised path no longer holds
-            pathUtil.invalidateCache();
+            logFolders.invalidateCache();
         } catch (SQLException e) {
             System.err.println("[LogFacility] Écriture des préférences impossible pour " + appId + " : " + e.getMessage());
         }

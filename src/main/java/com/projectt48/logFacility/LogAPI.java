@@ -1,7 +1,7 @@
 package com.projectt48.logFacility;
 
 import com.projectt48.logFacility.fonction.logFacility;
-import com.projectt48.logFacility.fonction.pathUtil;
+import com.projectt48.logFacility.fonction.logFolders;
 import com.projectt48.logFacility.fonction.sqlDParam;
 import com.projectt48.logFacility.model.LogPayload;
 import com.projectt48.logFacility.model.modelPref;
@@ -48,7 +48,7 @@ private LogAPI(){
             }
 
             // 2. All is well: dynamic logging is let through
-            pathUtil.setSystemReady();
+            logFolders.setSystemReady();
             isInitialized.set(true);
 
         } catch (Exception e) {

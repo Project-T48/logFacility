@@ -339,7 +339,10 @@ public class ProjectFilesTest {
         final Path folder = files.write(DATA, "before", SAMPLE).getParent();
         final UserPrincipal service = other(folder);
         final List<AclEntry> entries = new ArrayList<>(acl(folder).getAcl());
-        entries.removeIf(entry -> entry.principal().equals(owner(folder)));
+        // By its name: what an administrator creates may belong to the group, whose access must stay.
+        final String account = "\\" + System.getProperty("user.name");
+        entries.removeIf(entry -> entry.principal().getName().regionMatches(true,
+                entry.principal().getName().length() - account.length(), account, 0, account.length()));
         assumeTrue(entries.size() == 2);
         entries.add(AclEntry.newBuilder(entries.get(0)).setPrincipal(service).build());
         acl(folder).setAcl(entries);
@@ -474,14 +477,6 @@ public class ProjectFilesTest {
         // The same name in every language, unlike the other accounts of Windows.
         return path.getFileSystem().getUserPrincipalLookupService()
                 .lookupPrincipalByName("NT SERVICE\\TrustedInstaller");
-    }
-
-    private static UserPrincipal owner(Path path) {
-        try {
-            return Files.getOwner(path);
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     /** The group Users, whose name depends on the language: it may read the Windows folder. */

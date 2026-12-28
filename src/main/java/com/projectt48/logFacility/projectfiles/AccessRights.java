@@ -43,6 +43,11 @@ import java.util.concurrent.TimeUnit;
  * <p>The rights go to the account that runs, never to the folder's owner, who may be someone else. A folder is created
  * with them, not protected afterwards. When they cannot be set, a secret is refused; anything else is written, and the
  * log says so once.
+ *
+ * <p>Windows: a program is run by hand one day, and by a service the next. The account of the other day, a person's or a
+ * service's, stays on the folder: what the folder names, its files may name too, secrets included, and the log says so
+ * once. A group is never accepted, nor an account that was given one file alone. The owner proves little: what an
+ * administrator creates belongs to him or to the group, depending on where the program was started from.
  */
 public final class AccessRights {
 
@@ -56,6 +61,9 @@ public final class AccessRights {
 
     /** Said once per place: a folder that cannot be protected is written to again and again. */
     private static final Set<Path> SAID = ConcurrentHashMap.newKeySet();
+
+    /** The other accounts already told of. */
+    private static final Set<UserPrincipal> TOLD = ConcurrentHashMap.newKeySet();
 
     /** The roots already looked at. */
     private static final Set<Path> ROOTS = ConcurrentHashMap.newKeySet();
@@ -189,7 +197,8 @@ public final class AccessRights {
             final UserPrincipal owner = parent.getOwner();
             final List<AclEntry> handedDown = parent.getAcl();
             // Windows does it, as for the files other libraries create there. The account of the service keeps its access.
-            if (exposure(owner, handedDown) == null && Accounts.holds(owner, handedDown)) return new FileAttribute<?>[0];
+            if (exposure(where, owner, handedDown, handedDown) == null && Accounts.guard(handedDown)
+                    && Accounts.enters(owner, handedDown)) return new FileAttribute<?>[0];
             final List<AclEntry> entries = Accounts.entries(folder);
             return new FileAttribute<?>[]{new FileAttribute<List<AclEntry>>() {
                 @Override
@@ -229,31 +238,28 @@ public final class AccessRights {
         final UserPrincipal owner = acl.getOwner();
         final List<AclEntry> current = acl.getAcl();
         final boolean foreign = !Accounts.trusted().contains(owner);
-        if (exposure(owner, current) == null && Accounts.holds(owner, current)) {
-            // Set by these classes, under the account of a service: run by hand, the program does not shut it out.
-            if (foreign && SAID.add(path)) {
-                ThisProject.warn(path + " belongs to " + owner.getName() + ", who may read all it holds. That is right if"
-                        + " the program also runs under this account.");
-            }
-            return null;
-        }
+        // Set by these classes, under another account: run by hand, the program does not shut out its service.
+        final boolean closed = Accounts.guard(current) && exposure(path, owner, current, current) == null;
+        if (closed && Accounts.enters(owner, current)) return null;
+        // Anyone may have made this folder before us, and an owner can always give himself the rights back.
+        final boolean taken = foreign && !closed;
+        final List<AclEntry> kept = taken ? List.of() : current;
         try {
-            // Anyone may have made this folder before us, and an owner can always give himself the rights back.
-            if (foreign) acl.setOwner(Accounts.current());
-            acl.setAcl(Accounts.entries(true));
+            if (taken) acl.setOwner(Accounts.current());
+            acl.setAcl(Accounts.entries(true, kept));
         } catch (IOException | SecurityException e) {
             return foreign ? "it belongs to " + owner.getName() : "its rights cannot be changed";
         }
-        handDown(path);
+        handDown(path, Accounts.entries(false, kept));
         return exposure(path);
     }
 
     /** The files already there do not follow their folder by themselves. Those of a sub-folder wait for their turn. */
-    private static void handDown(Path folder) {
+    private static void handDown(Path folder, List<AclEntry> entries) {
         try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, Files::isRegularFile)) {
             for (Path file : files) {
                 try {
-                    Files.getFileAttributeView(file, AclFileAttributeView.class).setAcl(Accounts.entries(false));
+                    Files.getFileAttributeView(file, AclFileAttributeView.class).setAcl(entries);
                 } catch (IOException | SecurityException e) {
                     ThisProject.warn("The rights of " + file + " cannot be changed: " + e.getClass().getSimpleName());
                 }
@@ -263,7 +269,7 @@ public final class AccessRights {
         }
     }
 
-    /** @throws ProjectFilesException if others than the program's account may read or change this secret */
+    /** @throws ProjectFilesException if others than the accounts of its folder may read or change this secret */
     static void requirePrivate(Path file) {
         final String problem;
         try {
@@ -286,7 +292,13 @@ public final class AccessRights {
         if (acl == null || !hasAcl(path)) {
             return "this file system has no access rights";
         }
-        return exposure(acl.getOwner(), acl.getAcl());
+        final UserPrincipal owner = acl.getOwner();
+        final List<AclEntry> entries = acl.getAcl();
+        if (Files.isDirectory(path)) return exposure(path, owner, entries, entries);
+        final Path folder = path.toAbsolutePath().getParent();
+        // The folder is only asked when someone else is on the file.
+        if (exposure(folder, owner, entries, List.of()) == null) return null;
+        return exposure(folder, owner, entries, Files.getFileAttributeView(folder, AclFileAttributeView.class).getAcl());
     }
 
     private static boolean hasAcl(Path path) throws IOException {
@@ -305,18 +317,29 @@ public final class AccessRights {
         return true;
     }
 
-    private static String exposure(UserPrincipal owner, List<AclEntry> entries) {
+    /** @param named the rights of the folder: the accounts it names may be there */
+    private static String exposure(Path folder, UserPrincipal owner, List<AclEntry> entries, List<AclEntry> named) {
         final Set<String> others = new LinkedHashSet<>();
         for (AclEntry entry : entries) {
-            // Handed down only, it opens what will be created there.
-            if (entry.type() != AclEntryType.ALLOW) continue;
-            if (entry.permissions().stream().noneMatch(CONTENT::contains)) continue;
+            if (!opens(entry)) continue;
             final UserPrincipal who = entry.principal();
-            // The owner is the account that wrote it, another day: by hand, before the program was a service.
-            if (Accounts.trusted().contains(who) || who.equals(owner)) continue;
+            if (Accounts.trusted().contains(who)) continue;
+            if (who.equals(owner) || (Accounts.isOne(who)
+                    && named.stream().anyMatch(above -> opens(above) && above.principal().equals(who)))) {
+                if (TOLD.add(who)) {
+                    ThisProject.warn(who.getName() + " may also read what " + folder + " holds, secrets included. That is"
+                            + " right if the program also runs under this account.");
+                }
+                continue;
+            }
             others.add(who.getName());
         }
         return others.isEmpty() ? null : "it is open to " + String.join(", ", others);
+    }
+
+    /** Handed down only, it opens what will be created there. */
+    private static boolean opens(AclEntry entry) {
+        return entry.type() == AclEntryType.ALLOW && entry.permissions().stream().anyMatch(CONTENT::contains);
     }
 
     private static ProjectFilesException refused(Path path, String problem) {
@@ -329,11 +352,23 @@ public final class AccessRights {
         if (Files.getFileAttributeView(path, PosixFileAttributeView.class) != null) {
             return "To close it: chmod " + (folder ? "700" : "600") + " '" + path + "', from the account of the program.";
         }
+        if (!folder && closedAbove(path)) return "To give it the rights of its folder: icacls \"" + path + "\" /reset";
         final String handedDown = folder ? "(OI)(CI)F" : "F";
         // The first one removes what was granted by hand, which the second would leave.
         return "To give it to this account, System and Administrators only, two commands: icacls \"" + path
                 + "\" /reset , then: icacls \"" + path + "\" /inheritance:r /grant:r \"*S-1-5-18:" + handedDown
                 + "\" \"*S-1-5-32-544:" + handedDown + "\" \"" + Accounts.current().getName() + ":" + handedDown + "\"";
+    }
+
+    /** Whether its folder is closed. Named one by one on the file, the accounts would shut each other out. */
+    private static boolean closedAbove(Path file) {
+        try {
+            final Path folder = file.toAbsolutePath().getParent();
+            final AclFileAttributeView acl = Files.getFileAttributeView(folder, AclFileAttributeView.class);
+            return acl != null && hasAcl(folder) && Accounts.guard(acl.getAcl()) && exposure(folder) == null;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /** The accounts of Windows. Looked for once, and only there. */
@@ -342,6 +377,11 @@ public final class AccessRights {
         private static final UserPrincipal SYSTEM = system();
         private static final UserPrincipal ADMINISTRATORS = administrators();
         private static final UserPrincipal CURRENT = running();
+
+        // Java takes the accounts of services for groups. The last one is a group, named like them.
+        private static final UserPrincipal LOCAL_SERVICE = lookup("NT AUTHORITY\\LocalService");
+        private static final UserPrincipal NETWORK_SERVICE = lookup("NT AUTHORITY\\NetworkService");
+        private static final UserPrincipal ALL_SERVICES = lookup("NT SERVICE\\ALL SERVICES");
         private static final Set<UserPrincipal> TRUSTED = trust();
         private static final List<AclEntry> FOLDER = grants(HANDED_DOWN);
         private static final List<AclEntry> FILE = grants(Set.of());
@@ -358,19 +398,42 @@ public final class AccessRights {
             return folder ? FOLDER : FILE;
         }
 
-        /** Whether this folder gives System and Administrators their rights, and hands them down. */
-        static boolean holds(UserPrincipal owner, List<AclEntry> entries) {
-            for (AclEntry wanted : FOLDER) {
-                if (entries.stream().anyMatch(entry -> entry.principal().equals(wanted.principal())
-                        && entry.type() == AclEntryType.ALLOW && entry.permissions().containsAll(wanted.permissions())
-                        && entry.flags().containsAll(wanted.flags()))) continue;
-                // An administrator already enters through the group: two of them do not take the folder from each other.
-                if (wanted.principal().equals(CURRENT) && ADMINISTRATORS != null && !CURRENT.equals(SYSTEM)
-                        && !CURRENT.equals(owner)
-                        && entries.stream().noneMatch(entry -> entry.principal().equals(CURRENT))) continue;
-                return false;
+        /** The same, and the accounts this folder already names, which keep what they had. */
+        static List<AclEntry> entries(boolean folder, List<AclEntry> kept) {
+            final List<AclEntry> entries = new ArrayList<>(entries(folder));
+            for (AclEntry entry : kept) {
+                final UserPrincipal who = entry.principal();
+                if (entry.type() != AclEntryType.ALLOW || TRUSTED.contains(who) || !isOne(who)) continue;
+                if (folder) entries.add(entry);
+                else if (entry.flags().contains(AclEntryFlag.FILE_INHERIT)) {
+                    entries.add(AclEntry.newBuilder(entry).setFlags(Set.of()).build());
+                }
             }
-            return true;
+            return entries;
+        }
+
+        /** Whether it is one account, a person's or a service's. One that Windows no longer knows is not. */
+        static boolean isOne(UserPrincipal who) {
+            if (!(who instanceof GroupPrincipal)) return !who.getName().startsWith("S-1-");
+            return who.equals(LOCAL_SERVICE) || who.equals(NETWORK_SERVICE)
+                    || (who.getName().startsWith("NT SERVICE\\") && !who.equals(ALL_SERVICES));
+        }
+
+        /** Whether this folder gives System and Administrators their rights, and hands them down. */
+        static boolean guard(List<AclEntry> entries) {
+            return (SYSTEM == null || has(entries, SYSTEM)) && (ADMINISTRATORS == null || has(entries, ADMINISTRATORS));
+        }
+
+        /** Whether it does so for the account that runs, by its name or by the group. */
+        static boolean enters(UserPrincipal owner, List<AclEntry> entries) {
+            // An administrator already enters through the group: two of them do not take the folder from each other.
+            return has(entries, CURRENT) || (ADMINISTRATORS != null && !CURRENT.equals(SYSTEM) && !CURRENT.equals(owner)
+                    && entries.stream().noneMatch(entry -> entry.principal().equals(CURRENT)));
+        }
+
+        private static boolean has(List<AclEntry> entries, UserPrincipal who) {
+            return entries.stream().anyMatch(entry -> entry.principal().equals(who) && entry.type() == AclEntryType.ALLOW
+                    && entry.permissions().containsAll(ALL) && entry.flags().containsAll(HANDED_DOWN));
         }
 
         private static Set<UserPrincipal> trust() {

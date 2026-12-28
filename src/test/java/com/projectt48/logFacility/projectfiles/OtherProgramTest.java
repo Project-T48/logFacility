@@ -10,7 +10,11 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.GroupPrincipal;
+import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,11 +28,13 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** Two programs on the same files, and one that is cut short. */
+/** Two programs on the same files, one that is cut short, and one run by hand then as a service. */
 public class OtherProgramTest {
 
     private static final int TIMES = 60;
+    private static final Folder DATA = Folder.of("data");
 
     private Path root;
 
@@ -49,6 +55,17 @@ public class OtherProgramTest {
         public static void main(String[] args) throws Exception {
             final ProjectFiles files = ProjectFiles.at(Path.of(args[1]));
             if (args[0].equals("work")) work(files, args[2]);
+            if (args[0].equals("secret")) {
+                final StoredFile secret = files.secrets().file(DATA, "key.txt");
+                try {
+                    secret.text();
+                } catch (LinkageError noLogHere) {
+                    // The project's log is told once of the other account. This program may lack the library it needs.
+                }
+                if (!"by hand".equals(secret.text())) throw new IllegalStateException("Read: " + secret.text());
+                secret.write("by the service");
+                if (!"by the service".equals(secret.text())) throw new IllegalStateException("Not read back");
+            }
             if (args[0].equals("hold")) {
                 files.file(Folder.ROOT, "value.txt").write(out -> {
                     out.write("half".getBytes());
@@ -117,6 +134,48 @@ public class OtherProgramTest {
         assertEquals("first", file.text());
     }
 
+    /** An administrator runs the program, installs it as a service, stops it and runs it by hand again. */
+    @Test
+    void byHandThenAsAServiceThenByHand() throws Exception {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        final StoredFile secret = ProjectFiles.at(root).secrets().file(DATA, "key.txt");
+        secret.write("by hand");
+        final String account = System.getProperty("user.name");
+        assumeTrue(isNamed(secret.path(), account));
+        // Started from most places, an administrator's files belong to the group.
+        assumeTrue(giveToAdministrators(secret.path()) && giveToAdministrators(secret.path().getParent()));
+
+        final Process service = command("-Duser.name=SYSTEM", "-Djava.io.tmpdir=" + root.resolve("none"), "secret", "S");
+        assertTrue(service.waitFor(60, TimeUnit.SECONDS));
+        assertEquals(0, service.exitValue());
+
+        assertEquals("by the service", secret.text());
+        assertTrue(isNamed(secret.path(), account));
+        assertTrue(isNamed(secret.path().getParent(), account));
+        secret.write("by hand");
+        assertEquals("by hand", secret.text());
+    }
+
+    private static boolean isNamed(Path path, String account) throws IOException {
+        return Files.getFileAttributeView(path, AclFileAttributeView.class).getAcl().stream()
+                .anyMatch(entry -> entry.principal().getName().toLowerCase().endsWith("\\" + account.toLowerCase()));
+    }
+
+    /** @return whether this account may do it */
+    private static boolean giveToAdministrators(Path path) throws IOException {
+        final UserPrincipal system = path.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("SYSTEM");
+        for (AclEntry entry : Files.getFileAttributeView(path, AclFileAttributeView.class).getAcl()) {
+            if (!(entry.principal() instanceof GroupPrincipal) || entry.principal().equals(system)) continue;
+            try {
+                Files.setOwner(path, entry.principal());
+                return true;
+            } catch (IOException notAnAdministrator) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     private List<Path> temporary() throws IOException {
         try (Stream<Path> all = Files.list(root)) {
             return all.filter(path -> path.getFileName().toString().endsWith(".tmp")).toList();
@@ -124,12 +183,21 @@ public class OtherProgramTest {
     }
 
     private Process start(String what, String who) throws Exception {
+        return command("-Duser.name=" + System.getProperty("user.name"),
+                "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"), what, who);
+    }
+
+    /** With no temporary folder, the program only knows its account by the name it is given. */
+    private Process command(String account, String temporary, String what, String who) throws Exception {
         final Set<String> classPath = new LinkedHashSet<>();
         for (Class<?> one : List.of(ProjectFiles.class, OtherProgramTest.class)) classPath.add(place(one));
         final List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp", String.join(File.pathSeparator, classPath), Program.class.getName(), what, root.toString(), who));
-        return new ProcessBuilder(command).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                account, temporary, "-cp", String.join(File.pathSeparator, classPath), Program.class.getName(), what,
+                root.toString(), who));
+        final ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        if (account.endsWith("=SYSTEM")) builder.environment().remove("USERDOMAIN");
+        return builder.start();
     }
 
     /** The folder or the jar of a class, which a module path does not tell. */

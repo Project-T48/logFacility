@@ -360,6 +360,67 @@ public class ProjectFilesTest {
     }
 
     @Test
+    void anAccountOfTheFolderDoesNotCloseItsSecrets() throws IOException {
+        assumeTrue(windows());
+        final ProjectFiles secrets = files.secrets();
+        final Path file = secrets.write(DATA, "key", SAMPLE);
+        final UserPrincipal service = other(file);
+        // Both belong to someone else than this service, as when the program was run by hand in between.
+        allow(file.getParent(), service);
+        allow(file, service);
+        assertEquals(SAMPLE, secrets.read(DATA, "key", Sample.class));
+
+        secrets.write(DATA, "key", SAMPLE);
+
+        assertEquals(SAMPLE, secrets.read(DATA, "key", Sample.class));
+        assertTrue(everyone(file.getParent()).contains(service.getName()));
+        assertTrue(everyone(file).contains(service.getName()));
+    }
+
+    @Test
+    void anAccountGivenOneSecretAloneIsRefused() throws IOException {
+        assumeTrue(windows());
+        final ProjectFiles secrets = files.secrets();
+        final Path file = secrets.write(DATA, "key", SAMPLE);
+        allow(file, other(file));
+        final ProjectFilesException refusal =
+                assertThrows(ProjectFilesException.class, () -> secrets.read(DATA, "key", Sample.class));
+        assertEquals(Reason.ACCESS, refusal.reason());
+        // Naming the accounts on the file would shut out the next one.
+        assertTrue(refusal.getMessage().endsWith("/reset"));
+    }
+
+    @Test
+    void aGroupIsRefusedEvenIfTheFolderNamesIt() throws IOException {
+        assumeTrue(windows());
+        final ProjectFiles secrets = files.secrets();
+        final Path file = secrets.write(DATA, "key", SAMPLE);
+        openToOthers(file.getParent());
+        openToOthers(file);
+        assertThrows(ProjectFilesException.class, () -> secrets.read(DATA, "key", Sample.class));
+        assertFalse(AccessRights.exposure(file.getParent()) == null);
+    }
+
+    @Test
+    void closingAFolderPutsOutTheGroupsNotTheAccounts() throws IOException {
+        assumeTrue(windows());
+        final Path file = files.write(DATA, "sample", SAMPLE);
+        final Path folder = file.getParent();
+        final Path database = Files.writeString(folder.resolve("base.mv.db"), "x");
+        final UserPrincipal service = other(folder);
+        allow(folder, service);
+        openToOthers(folder);
+        openToOthers(database);
+
+        files.secrets().write(DATA, "key", SAMPLE);
+
+        for (Path path : List.of(folder, file, database, folder.resolve(".lock"))) {
+            assertFalse(everyone(path).contains(users().getName()));
+            assertTrue(everyone(path).contains(service.getName()));
+        }
+    }
+
+    @Test
     void whatServesForAWhileIsProtectedAndWhatACrashLeftIsRemoved() throws IOException {
         final Path folder = TemporaryFiles.folder("projectfiles-test-folder-");
         final Path file = TemporaryFiles.fileIn(folder, "a-", ".tmp");
@@ -470,6 +531,13 @@ public class ProjectFilesTest {
         } else {
             assertTrue(PosixFilePermissions.toString(Files.getPosixFilePermissions(path)).endsWith("------"));
         }
+    }
+
+    /** Gives this account all the rights there. */
+    private static void allow(Path path, UserPrincipal who) throws IOException {
+        final List<AclEntry> entries = new ArrayList<>(acl(path).getAcl());
+        entries.add(AclEntry.newBuilder(entries.get(0)).setPrincipal(who).setPermissions(AclEntryPermission.values()).build());
+        acl(path).setAcl(entries);
     }
 
     /** An account that is neither the one running, nor System, nor Administrators. */
